@@ -1,4 +1,3 @@
-// Cloudflare Worker: CORS proxy, sirf WEEX aur BingX ke public API ke liye
 const ALLOW = ['api-spot.weex.com', 'api-contract.weex.com', 'open-api.bingx.com'];
 export default {
   async fetch(req) {
