@@ -1,0 +1,83 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WEEX × BingX Scanner</title>
+<style>
+:root{--bg:#f4f7f8;--card:#fff;--fg:#10232b;--line:#d5e0e4;--up:#087f5b;--acc:#1c5d99;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1a20;--card:#15252d;--fg:#e4eef2;--line:#294049;--up:#4cd4a5;--acc:#76b5ee}}
+body{margin:0;padding:12px;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif}
+h1{font-size:20px;margin:0 0 10px}
+.f{display:flex;flex-wrap:wrap;gap:8px}label{display:grid;gap:3px;font-size:12px}
+input,select,button{font:inherit;padding:7px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg);width:130px}
+button{background:var(--acc);color:var(--bg);align-self:end;width:90px}
+.w{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:8px}
+table{border-collapse:collapse;width:100%;white-space:nowrap;font-variant-numeric:tabular-nums}
+td,th{padding:8px;text-align:right;border-bottom:1px solid var(--line)}td:first-child,th:first-child{text-align:left}
+.g{color:var(--up);font-weight:600}
+</style></head><body>
+<h1>WEEX × BingX price difference</h1>
+<div class="f">
+<label>Mode<select id="mode"><option value="ss">Spot vs Spot</option><option value="ff">Futures vs Futures</option><option value="sf">Spot buy, Futures sell</option></select></label>
+<label>Coin search<input id="q" placeholder="BTC"></label>
+<label>Min net %<input id="min" type="number" value="0" step="0.1"></label>
+<label>Max gross % (fake hatao)<input id="max" type="number" value="20"></label>
+<label>Total fees %<input id="fee" type="number" value="0.2" step="0.01"></label>
+<label>Proxy URL<input id="proxy" placeholder="https://….workers.dev"></label>
+<button id="btn">Pause</button></div>
+<p id="st">Loading…</p>
+<div class="w"><table><thead><tr><th>Coin</th><th>Buy on</th><th>Buy (ask)</th><th>Sell on</th><th>Sell (bid)</th><th>Gross %</th><th>Net %</th></tr></thead><tbody id="rows"></tbody></table></div>
+<script>
+const $=id=>document.getElementById(id);
+const URLS={
+ws:'https://api-spot.weex.com/api/v3/market/ticker/bookTicker',
+wf:'https://api-contract.weex.com/capi/v3/market/ticker/bookTicker',
+bs:'https://open-api.bingx.com/openApi/spot/v1/ticker/24hr',
+bf:'https://open-api.bingx.com/openApi/swap/v2/quote/ticker'};
+const NAME={ws:'WEEX Spot',wf:'WEEX Fut',bs:'BingX Spot',bf:'BingX Fut'};
+const PAIRS={ss:[['ws','bs'],['bs','ws']],ff:[['wf','bf'],['bf','wf']],sf:[['ws','bf'],['bs','wf'],['ws','wf'],['bs','bf']]};
+let data={},errs=[],paused=false,busy=false;
+try{$('proxy').value=localStorage.proxy||''}catch(e){}
+async function get(k){
+  let u=URLS[k]+(k==='bs'?'?timestamp='+Date.now():'');
+  const p=$('proxy').value.trim();
+  if(p)u=p+'?url='+encodeURIComponent(u);
+  const r=await fetch(u,{signal:AbortSignal.timeout(10000)});
+  if(!r.ok)throw Error('HTTP '+r.status);
+  const j=await r.json(),list=Array.isArray(j)?j:j.data;
+  if(!Array.isArray(list))throw Error(j.msg||'unknown format');
+  const m={};
+  for(const t of list){
+    const s=String(t.symbol).toUpperCase().replace(/_SPBL$|[-_]/g,'');
+    const bid=+t.bidPrice,ask=+t.askPrice;
+    if(s.endsWith('USDT')&&bid>0&&ask>0)m[s]={bid,ask};
+  }
+  return m;
+}
+async function load(){
+  if(paused||busy)return; busy=true;
+  const keys=Object.keys(URLS),res=await Promise.allSettled(keys.map(get));
+  data={};errs=[];
+  res.forEach((r,i)=>r.status==='fulfilled'?data[keys[i]]=r.value:errs.push(NAME[keys[i]]+': '+r.reason.message));
+  busy=false;render();
+}
+function render(){
+  const q=$('q').value.toUpperCase(),min=+$('min').value,max=+$('max').value,fee=+$('fee').value,best={};
+  for(const [a,b] of PAIRS[$('mode').value])for(const s in data[a]||{}){
+    const x=data[a][s],y=(data[b]||{})[s];
+    if(!y||!s.includes(q))continue;
+    const gross=(y.bid-x.ask)/x.ask*100,net=gross-fee;
+    if(net<min||gross>max)continue;
+    if(!best[s]||net>best[s].net)best[s]={s,a,b,buy:x.ask,sell:y.bid,gross,net};
+  }
+  const rows=Object.values(best).sort((a,b)=>b.net-a.net).slice(0,200);
+  $('rows').replaceChildren(...rows.map(r=>{
+    const tr=document.createElement('tr');
+    [r.s.slice(0,-4),NAME[r.a],r.buy,NAME[r.b],r.sell,r.gross.toFixed(3),r.net.toFixed(3)].forEach((v,i)=>{
+      const td=document.createElement('td');td.textContent=v;if(i===6&&r.net>0)td.className='g';tr.append(td)});
+    return tr}));
+  $('st').textContent=rows.length+' coins · '+new Date().toLocaleTimeString()+(errs.length?' · Error: '+errs.join(' | '):'');
+}
+['mode','q','min','max','fee'].forEach(i=>$(i).oninput=render);
+$('proxy').onchange=()=>{try{localStorage.proxy=$('proxy').value.trim()}catch(e){}load()};
+$('btn').onclick=()=>{paused=!paused;$('btn').textContent=paused?'Resume':'Pause';load()};
+load();setInterval(load,5000);
+</script></body></html>
